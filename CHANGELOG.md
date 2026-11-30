@@ -6,6 +6,11 @@ All notable changes to agora. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A dim `◌` marks a background Claude session that is idle, so it no longer
+  looks like one open in a terminal tab (`○`). Its preview says "open in background".
+
 ### Fixed
 
 - In the full view, a search for several words highlights them together

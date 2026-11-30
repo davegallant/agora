@@ -128,9 +128,17 @@ fn running_in_background(live: Option<&Live>) -> bool {
     live.is_some_and(|l| l.state == State::Open && l.shells > 0)
 }
 
+/// An idle background session: running, but in no terminal tab.
+fn detached(live: Option<&Live>) -> bool {
+    live.is_some_and(|l| l.state == State::Open && l.background.is_some())
+}
+
 fn badge(t: &Theme, live: Option<&Live>) -> Span<'static> {
     if running_in_background(live) {
         return Span::styled(" ◐ ", Style::new().fg(t.open));
+    }
+    if detached(live) {
+        return Span::styled(" ◌ ", Style::new().fg(t.muted));
     }
     match live.map(|l| l.state) {
         Some(State::NeedsYou) => {
@@ -594,6 +602,9 @@ fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::new().fg(t.open),
             )
         }
+        Some(State::Open) if detached(live.as_ref()) => {
+            Span::styled("open in background  ", Style::new().fg(t.muted))
+        }
         Some(State::Open) => Span::styled("open  ", Style::new().fg(t.open)),
         None => Span::raw(""),
     };
@@ -878,6 +889,10 @@ mod tests {
             background: None,
             shells,
         };
+        let bg = |state, shells| Live {
+            background: Some("bg".into()),
+            ..l(state, shells)
+        };
         assert_eq!(badge(T, Some(&l(State::NeedsYou, 0))).content, " ! ");
         assert_eq!(badge(T, Some(&l(State::Busy, 0))).content, " ● ");
         assert_eq!(badge(T, Some(&l(State::Open, 0))).content, " ○ ");
@@ -885,6 +900,11 @@ mod tests {
         // Busy and waiting sessions already show they aren't idle.
         assert_eq!(badge(T, Some(&l(State::Busy, 1))).content, " ● ");
         assert_eq!(badge(T, Some(&l(State::NeedsYou, 1))).content, " ! ");
+        assert_eq!(badge(T, Some(&bg(State::Open, 0))).content, " ◌ ");
+        assert_eq!(badge(T, Some(&bg(State::Open, 0))).style.fg, Some(T.muted));
+        // Shells running say more than where the session lives.
+        assert_eq!(badge(T, Some(&bg(State::Open, 1))).content, " ◐ ");
+        assert_eq!(badge(T, Some(&bg(State::Busy, 0))).content, " ● ");
         assert_eq!(badge(T, None).content, "   ");
     }
 
@@ -1100,7 +1120,8 @@ mod tests {
         let cases = [
             (State::NeedsYou, false, " ! ", "needs you"),
             (State::Busy, true, " ● ", "working"),
-            (State::Open, true, " ○ ", "open"),
+            (State::Open, false, " ○ ", "open"),
+            (State::Open, true, " ◌ ", "open in background"),
         ];
         for (state, background, glyph, label) in cases {
             app.live.insert(
