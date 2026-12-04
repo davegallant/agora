@@ -1,11 +1,13 @@
 //! Which sessions are running right now, and which need you.
 //!
-//! Two sources, polled on a background thread:
+//! Sources, polled on a background thread:
 //! - `claude agents --json`: running Claude sessions, interactive and background.
 //! - `ps`: shells Claude started for a session, which keep running in the
 //!   background after its turn ends.
 //! - Ghostty tab titles: agents title their tab after the session (Claude's
 //!   AI title, Codex's thread name), and Ghostty prefixes 🔔 on a bell.
+//! - Rex panes: their titles too, plus the process that set the title and the
+//!   status the program reports.
 
 use crate::sessions::{Agent, Session};
 use crate::term::{self, Glyph, Term};
@@ -198,8 +200,44 @@ fn title_matches(tab: &str, s: &Session) -> bool {
 /// most recent one claims the tab; `sessions` may be in any order.
 pub fn resolve(sessions: &[Session], snap: &Snapshot) -> HashMap<usize, Live> {
     let mut live: HashMap<usize, Live> = HashMap::new();
+    let claim = |live: &mut HashMap<usize, Live>, i: usize, term: &Term, glyph: Glyph| {
+        let state = match term.status.unwrap_or(glyph) {
+            Glyph::Bell => State::NeedsYou,
+            Glyph::Busy => State::Busy,
+            Glyph::None => State::Open,
+        };
+        live.insert(
+            i,
+            Live {
+                state,
+                term: Some(term.clone()),
+                background: None,
+                shells: 0,
+            },
+        );
+    };
 
-    for term in &snap.terms {
+    // A pane whose title a running Claude set is that session's, whatever
+    // the title says.
+    let mut by_pid = vec![false; snap.terms.len()];
+    for (t, term) in snap.terms.iter().enumerate() {
+        let Some(pid) = term.pid else { continue };
+        let hit = sessions.iter().position(|s| {
+            s.agent == Agent::Claude && snap.claude.get(&s.id).and_then(|c| c.pid) == Some(pid)
+        });
+        if let Some(i) = hit.filter(|i| !live.contains_key(i)) {
+            claim(&mut live, i, term, term::parse_title(&term.title).1);
+            by_pid[t] = true;
+        }
+    }
+
+    for term in snap
+        .terms
+        .iter()
+        .zip(&by_pid)
+        .filter(|(_, p)| !**p)
+        .map(|(t, _)| t)
+    {
         let (title, glyph) = term::parse_title(&term.title);
         let fits = |(i, s): &(usize, &Session)| {
             !live.contains_key(i)
@@ -218,20 +256,7 @@ pub fn resolve(sessions: &[Session], snap: &Snapshot) -> HashMap<usize, Live> {
             .min_by_key(newest)
             .or_else(|| sessions.iter().enumerate().filter(fits).min_by_key(newest));
         if let Some((i, _)) = hit {
-            let state = match glyph {
-                Glyph::Bell => State::NeedsYou,
-                Glyph::Busy => State::Busy,
-                Glyph::None => State::Open,
-            };
-            live.insert(
-                i,
-                Live {
-                    state,
-                    term: Some(term.clone()),
-                    background: None,
-                    shells: 0,
-                },
-            );
+            claim(&mut live, i, term, glyph);
         }
     }
 
@@ -263,6 +288,7 @@ pub fn resolve(sessions: &[Session], snap: &Snapshot) -> HashMap<usize, Live> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term::App;
     use std::path::PathBuf;
     use std::time::SystemTime;
 
@@ -287,6 +313,46 @@ mod tests {
             cwd: cwd.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_rex_pane_owned_by_claude_claims_its_session() {
+        let sessions = vec![s(Agent::Claude, "c1", "Fix bug", "/w/proj")];
+        let mut snap = Snapshot::default();
+        snap.claude.insert(
+            "c1".into(),
+            ClaudeLive {
+                pid: Some(7),
+                state: Some("idle".into()),
+                ..Default::default()
+            },
+        );
+        let rex = Term {
+            app: App::Rex,
+            pid: Some(7),
+            status: Some(Glyph::Bell),
+            ..term("R", "something else", "")
+        };
+        snap.terms = vec![term("G", "Fix bug", "/w/proj"), rex];
+        let live = resolve(&sessions, &snap);
+        assert_eq!(live[&0].term.as_ref().unwrap().id, "R");
+        assert_eq!(live[&0].state, State::NeedsYou);
+    }
+
+    #[test]
+    fn a_rex_pane_with_an_unknown_pid_matches_by_title() {
+        let sessions = vec![s(Agent::Codex, "x1", "Thread", "/w/proj")];
+        let snap = Snapshot {
+            terms: vec![Term {
+                app: App::Rex,
+                pid: Some(99),
+                ..term("R", "◐ Thread", "/w/proj")
+            }],
+            ..Default::default()
+        };
+        let live = resolve(&sessions, &snap);
+        assert_eq!(live[&0].term.as_ref().unwrap().id, "R");
+        assert_eq!(live[&0].state, State::Busy);
     }
 
     #[test]
