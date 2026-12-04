@@ -1342,8 +1342,8 @@ impl App {
             Some(id) => vec!["claude".into(), "attach".into(), id],
             None => s.resume_argv(),
         };
-        let opened = if rex::inside() {
-            rex::new_tab(&s.cwd, &argv)
+        let opened = if let Some(pane) = rex::own_pane() {
+            rex::new_tab(&pane, &s.cwd, &argv)
         } else if ghostty::available() {
             let cmd: Vec<String> = argv.iter().map(|a| term::shell_quote(a)).collect();
             ghostty::new_tab(&s.cwd, &cmd.join(" "))

@@ -37,14 +37,18 @@ fn find() -> Option<PathBuf> {
     })
 }
 
-/// Is Rex installed?
-pub fn available() -> bool {
-    binary().is_some()
+/// The live Rex pane agora runs in, if any.
+pub fn own_pane() -> Option<String> {
+    let block = std::env::var("REX_BLOCK").ok()?;
+    live_pane(binary()?, block)
 }
 
-/// Is agora running in a Rex pane?
-pub fn inside() -> bool {
-    std::env::var_os("REX_BLOCK").is_some() && available()
+/// `REX_BLOCK` outlives its pane, e.g. in a tmux server started in Rex, so
+/// ask Rex whether the pane still exists.
+fn live_pane(bin: &Path, block: String) -> Option<String> {
+    let args = ["block", "inspect", "-b", &block, "--json"];
+    run(bin, &args, Duration::from_secs(2)).ok()?;
+    Some(block)
 }
 
 /// Run `rex`, never letting it start a server.
@@ -124,9 +128,10 @@ pub fn close(session: &str, block: &str) -> Result<()> {
     rex(&["block", "close", "-s", session, block])
 }
 
-/// Open a tab in agora's own Rex session running `argv` in `cwd`.
-pub fn new_tab(cwd: &str, argv: &[String]) -> Result<()> {
-    let mut args = vec!["run", "-c", cwd, "--"];
+/// Open a tab in the session holding `pane`, running `argv` in `cwd`. A
+/// pane id also names its session.
+pub fn new_tab(pane: &str, cwd: &str, argv: &[String]) -> Result<()> {
+    let mut args = vec!["run", "-s", pane, "-c", cwd, "--"];
     args.extend(argv.iter().map(String::as_str));
     rex(&args)
 }
@@ -350,6 +355,28 @@ esac"#,
 
         let dead = fake_rex(&dir, "dead", "echo 'no server' >&2; exit 1");
         assert!(terminals_with(&dead).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_live_pane_counts_as_inside_rex() {
+        let dir = std::env::temp_dir().join(format!("agora-rex-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = fake_rex(
+            &dir,
+            "rex",
+            r#"case "$*" in
+  *"block inspect -b block:live --json") echo '{}';;
+  *) echo 'no such block' >&2; exit 2;;
+esac"#,
+        );
+        assert_eq!(
+            live_pane(&bin, "block:live".into()).as_deref(),
+            Some("block:live")
+        );
+        // Leaked into another terminal, e.g. by a tmux server started in Rex.
+        assert_eq!(live_pane(&bin, "block:gone".into()), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
