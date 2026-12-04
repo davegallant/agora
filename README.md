@@ -37,15 +37,18 @@ people gathered to trade, talk and settle public business. agora is that
 square for your agents: one place where every session, live or past, shows up
 and you can step into any of them.
 
-### Ghostty integration
+### Ghostty and Rex
 
 On macOS with Ghostty 1.3+, agora also reads Ghostty's tab titles through its
-AppleScript dictionary. That adds:
+AppleScript dictionary. With Rex 1.0+ running, it reads Rex's panes through the
+`rex` command-line tool, and matches a Claude pane to its session by process.
+That adds:
 
 - live state for Codex sessions, which title their tab after the thread, and a
   🔔 when a session's tab rings its bell;
 - **enter** jumps to a session's open tab instead of resuming it again;
-- **t** resumes a session in a new tab, so agora stays open as a dashboard.
+- **t** resumes a session in a new tab, so agora stays open as a dashboard. The
+  tab opens in Rex when agora runs in Rex, else in Ghostty.
 
 Other terminals don't have these yet.
 
@@ -53,10 +56,10 @@ Other terminals don't have these yet.
 
 | Key | Action |
 | --- | --- |
-| `enter` | attach / resume here (jump to tab in Ghostty) |
-| `t` | resume (or attach) in a new tab (Ghostty only) |
+| `enter` | attach / resume here (jump to tab in Ghostty or Rex) |
+| `t` | resume (or attach) in a new tab (Ghostty or Rex) |
 | `v` | read the whole conversation full-screen: `/` searches it, `n`/`N` jump, `esc` closes |
-| `x` | close a live session: its Ghostty split or tab, or `claude stop` for a background one; press twice to confirm |
+| `x` | close a live session: its Ghostty or Rex split or tab, or `claude stop` for a background one; press twice to confirm |
 | `y` `Y` | copy the resume command / the project path |
 | `d` | review the session folder's changes in [hunk](https://github.com/modem-dev/hunk) (`git diff` without it); agora returns after |
 | `/` | search titles and conversation text; `ctrl-w` deletes a word, `ctrl-u` or `esc` clears |

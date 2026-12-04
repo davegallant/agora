@@ -6,7 +6,7 @@ use crate::preview::{self, Rendered};
 use crate::search::{self, Files, Searcher};
 use crate::sessions::{self, Agent, Changes, Msg, Session};
 use crate::state::{self, Sort, ViewState};
-use crate::term::{self, ghostty};
+use crate::term::{self, ghostty, rex, App as TermApp};
 use crate::theme::{self, Theme, THEMES};
 use anyhow::Result;
 use ratatui::crossterm::event::{
@@ -1211,7 +1211,11 @@ impl App {
         let i = self.selected()?;
         let live = self.live.get(&i).cloned();
         if let Some(term) = live.as_ref().and_then(|l| l.term.as_ref()) {
-            self.status = Some(match ghostty::focus(&term.id) {
+            let focused = match (term.app, &term.session) {
+                (TermApp::Rex, Some(session)) => rex::focus(session, &term.id),
+                _ => ghostty::focus(&term.id),
+            };
+            self.status = Some(match focused {
                 Ok(()) => format!("jumped to “{}”", self.sessions[i].title),
                 Err(e) => format!("could not focus tab: {e}"),
             });
@@ -1235,7 +1239,7 @@ impl App {
     }
 
     /// Close the selected live session: stop it if it runs in the background,
-    /// else close its Ghostty terminal. The first `x` only asks; `confirming`
+    /// else close its Ghostty or Rex terminal. The first `x` only asks; `confirming`
     /// is the session a previous `x` asked about.
     fn close(&mut self, confirming: Option<PathBuf>) {
         let Some(i) = self.selected() else { return };
@@ -1247,7 +1251,7 @@ impl App {
         };
         if live.background.is_none() && live.term.is_none() {
             self.status = Some(format!(
-                "“{title}” isn't in a Ghostty tab; close it where it runs"
+                "“{title}” isn't in a Ghostty or Rex tab; close it where it runs"
             ));
             return;
         }
@@ -1258,7 +1262,10 @@ impl App {
         }
         let done = match (&live.background, &live.term) {
             (Some(id), _) => live::stop_background(id),
-            (None, Some(term)) => ghostty::close(&term.id),
+            (None, Some(term)) => match (term.app, &term.session) {
+                (TermApp::Rex, Some(session)) => rex::close(session, &term.id),
+                _ => ghostty::close(&term.id),
+            },
             (None, None) => return,
         };
         if done.is_ok() {
@@ -1330,17 +1337,21 @@ impl App {
 
     fn open_in_new_tab(&mut self) {
         let Some(i) = self.selected() else { return };
-        if !ghostty::available() {
-            self.status = Some("new tabs need Ghostty on macOS".into());
-            return;
-        }
         let s = &self.sessions[i];
         let argv = match self.live.get(&i).and_then(|l| l.background.clone()) {
             Some(id) => vec!["claude".into(), "attach".into(), id],
             None => s.resume_argv(),
         };
-        let cmd: Vec<String> = argv.iter().map(|a| term::shell_quote(a)).collect();
-        self.status = Some(match ghostty::new_tab(&s.cwd, &cmd.join(" ")) {
+        let opened = if rex::inside() {
+            rex::new_tab(&s.cwd, &argv)
+        } else if ghostty::available() {
+            let cmd: Vec<String> = argv.iter().map(|a| term::shell_quote(a)).collect();
+            ghostty::new_tab(&s.cwd, &cmd.join(" "))
+        } else {
+            self.status = Some("new tabs need Ghostty or Rex on macOS".into());
+            return;
+        };
+        self.status = Some(match opened {
             Ok(()) => format!("opened “{}” in a new tab", s.title),
             Err(e) => format!("could not open tab: {e}"),
         });
@@ -2191,7 +2202,7 @@ mod tests {
             .status
             .as_deref()
             .unwrap()
-            .contains("isn't in a Ghostty tab"));
+            .contains("isn't in a Ghostty or Rex tab"));
 
         a.live.insert(
             0,

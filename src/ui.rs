@@ -19,14 +19,14 @@ pub const KEYS: &[(&str, &str)] = &[
         "enter",
         "jump to its tab, or resume it here (agora returns after)",
     ),
-    ("t", "resume or attach in a new Ghostty tab"),
+    ("t", "resume or attach in a new Ghostty or Rex tab"),
     (
         "v",
         "read the whole conversation full-screen; / searches it, n N jump, esc closes",
     ),
     (
         "x",
-        "close a live session: its Ghostty tab, or stop it if background (x twice)",
+        "close a live session: its Ghostty or Rex tab, or stop it if background (x twice)",
     ),
     ("y Y", "copy the resume command / the project path"),
     ("d", "review the folder's changes in hunk (or git diff)"),

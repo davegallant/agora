@@ -1,6 +1,4 @@
 //! Rex panes via its `rex` command-line tool (Rex 1.0+).
-// Keys use these from the next commit.
-#![allow(dead_code)]
 
 use super::{osascript, wait_output, App, Glyph, Term};
 use anyhow::{bail, Context, Result};

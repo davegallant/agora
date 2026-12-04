@@ -6,6 +6,12 @@ All notable changes to agora. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Rex panes work like Ghostty tabs: live state, **enter** jumps to the pane,
+  **x** closes it, and **t** opens a new Rex tab when agora runs in Rex. A
+  Claude pane is matched to its session by process, not only by title.
+
 ### Changed
 
 - A dim `◌` marks a background Claude session that is idle, so it no longer
