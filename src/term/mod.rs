@@ -1,6 +1,7 @@
 //! Terminal tabs agora can read, jump to, open and close.
 
 pub mod ghostty;
+pub mod rex;
 
 use anyhow::{bail, Context, Result};
 use std::io::Write;
