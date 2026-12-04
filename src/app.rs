@@ -1,5 +1,4 @@
 use crate::channels::Channels;
-use crate::ghostty;
 use crate::git::{self, Git};
 use crate::live::{self, Focus, Live, Snapshot, State};
 use crate::pins::Pins;
@@ -7,6 +6,7 @@ use crate::preview::{self, Rendered};
 use crate::search::{self, Files, Searcher};
 use crate::sessions::{self, Agent, Changes, Msg, Session};
 use crate::state::{self, Sort, ViewState};
+use crate::term::{self, ghostty};
 use crate::theme::{self, Theme, THEMES};
 use anyhow::Result;
 use ratatui::crossterm::event::{
@@ -1295,14 +1295,14 @@ impl App {
         let text = if path {
             s.dir.clone()
         } else if let Some(id) = self.live.get(&i).and_then(|l| l.background.clone()) {
-            format!("claude attach {}", ghostty::shell_quote(&id))
+            format!("claude attach {}", term::shell_quote(&id))
         } else {
             let argv: Vec<String> = s
                 .resume_argv()
                 .iter()
-                .map(|a| ghostty::shell_quote(a))
+                .map(|a| term::shell_quote(a))
                 .collect();
-            format!("cd {} && {}", ghostty::shell_quote(&s.cwd), argv.join(" "))
+            format!("cd {} && {}", term::shell_quote(&s.cwd), argv.join(" "))
         };
         self.status = Some(match crate::clipboard::copy(&text) {
             Ok(via) => copied_status(&text, via),
@@ -1339,7 +1339,7 @@ impl App {
             Some(id) => vec!["claude".into(), "attach".into(), id],
             None => s.resume_argv(),
         };
-        let cmd: Vec<String> = argv.iter().map(|a| ghostty::shell_quote(a)).collect();
+        let cmd: Vec<String> = argv.iter().map(|a| term::shell_quote(a)).collect();
         self.status = Some(match ghostty::new_tab(&s.cwd, &cmd.join(" ")) {
             Ok(()) => format!("opened “{}” in a new tab", s.title),
             Err(e) => format!("could not open tab: {e}"),
@@ -1405,7 +1405,7 @@ mod tests {
         assert_eq!(titles(&app), ["Charlie"], "new sessions are searchable");
     }
 
-    use crate::ghostty::Term;
+    use crate::term::Term;
     use std::fs;
 
     fn tmpdir(tag: &str) -> PathBuf {
@@ -2200,6 +2200,7 @@ mod tests {
                     id: "T".into(),
                     title: "A".into(),
                     cwd: "/w/proj".into(),
+                    ..Default::default()
                 }),
                 ..live(State::Open)
             },
@@ -2234,6 +2235,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             cwd: "/w/proj".into(),
+            ..Default::default()
         };
         a.apply(Snapshot {
             terms: vec![term("TB", "B"), term("TC", "C")],
@@ -2256,6 +2258,7 @@ mod tests {
                 id: "T".into(),
                 title: "A".into(),
                 cwd: "/w/proj".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -2279,6 +2282,7 @@ mod tests {
                     id: "T".into(),
                     title: "T0".into(),
                     cwd: "/w/proj".into(),
+                    ..Default::default()
                 }),
                 ..live(State::Open)
             },

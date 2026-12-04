@@ -1128,10 +1128,11 @@ mod tests {
                 0,
                 Live {
                     state,
-                    term: (!background).then(|| crate::ghostty::Term {
+                    term: (!background).then(|| crate::term::Term {
                         id: "T".into(),
                         title: "Alpha".into(),
                         cwd: "/w/proj".into(),
+                        ..Default::default()
                     }),
                     background: background.then(|| "bg".into()),
                     shells: 0,

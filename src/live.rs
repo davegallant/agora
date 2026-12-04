@@ -7,8 +7,8 @@
 //! - Ghostty tab titles: agents title their tab after the session (Claude's
 //!   AI title, Codex's thread name), and Ghostty prefixes 🔔 on a bell.
 
-use crate::ghostty::{self, Glyph, Term};
 use crate::sessions::{Agent, Session};
+use crate::term::{self, Glyph, Term};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::process::Command;
@@ -123,7 +123,7 @@ pub fn stop_background(id: &str) -> anyhow::Result<()> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-    let out = ghostty::wait_output(child, Duration::from_secs(5))?;
+    let out = term::wait_output(child, Duration::from_secs(5))?;
     if !out.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -139,7 +139,7 @@ pub fn snapshot() -> Snapshot {
     };
     Snapshot {
         claude,
-        terms: ghostty::terminals(),
+        terms: term::terminals(),
         shells,
     }
 }
@@ -200,7 +200,7 @@ pub fn resolve(sessions: &[Session], snap: &Snapshot) -> HashMap<usize, Live> {
     let mut live: HashMap<usize, Live> = HashMap::new();
 
     for term in &snap.terms {
-        let (title, glyph) = ghostty::parse_title(&term.title);
+        let (title, glyph) = term::parse_title(&term.title);
         let fits = |(i, s): &(usize, &Session)| {
             !live.contains_key(i)
                 && (term.cwd.is_empty() || term.cwd == s.cwd || term.cwd == s.dir)
@@ -285,6 +285,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             cwd: cwd.into(),
+            ..Default::default()
         }
     }
 

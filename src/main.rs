@@ -5,7 +5,6 @@ mod art;
 mod channels;
 mod child;
 mod clipboard;
-mod ghostty;
 mod git;
 mod live;
 mod paths;
@@ -14,6 +13,7 @@ mod preview;
 mod search;
 mod sessions;
 mod state;
+mod term;
 mod theme;
 mod ui;
 
