@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 pub enum App {
     #[default]
     Ghostty,
-    #[allow(dead_code)]
     Rex,
 }
 
@@ -33,7 +32,9 @@ pub struct Term {
 
 /// Every terminal in every app agora knows.
 pub fn terminals() -> Vec<Term> {
-    ghostty::terminals()
+    let mut terms = ghostty::terminals();
+    terms.extend(rex::terminals());
+    terms
 }
 
 /// Wait for `child` and collect its output, killing it after `timeout`.

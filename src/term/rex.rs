@@ -1,8 +1,137 @@
 //! Rex panes via its `rex` command-line tool (Rex 1.0+).
-#![cfg_attr(not(test), allow(dead_code))]
+// Keys use these from the next commit.
+#![allow(dead_code)]
 
-use super::Glyph;
+use super::{osascript, wait_output, App, Glyph, Term};
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// How long one poll may spend listing Rex panes.
+const BUDGET: Duration = Duration::from_secs(5);
+
+/// The `rex` binary: on `PATH`, else inside the app. Looked up once.
+fn binary() -> Option<&'static Path> {
+    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BIN.get_or_init(|| cfg!(target_os = "macos").then(find).flatten())
+        .as_deref()
+}
+
+fn find() -> Option<PathBuf> {
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join("rex"))
+        .find(|b| b.is_file());
+    on_path.or_else(|| {
+        let out = Command::new("mdfind")
+            .arg("kMDItemCFBundleIdentifier == 'com.superlogical.rex'")
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|app| Path::new(app).join("Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"))
+            .find(|b| b.is_file())
+    })
+}
+
+/// Is Rex installed?
+pub fn available() -> bool {
+    binary().is_some()
+}
+
+/// Is agora running in a Rex pane?
+pub fn inside() -> bool {
+    std::env::var_os("REX_BLOCK").is_some() && available()
+}
+
+/// Run `rex`, never letting it start a server.
+fn run(bin: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
+    let child = Command::new(bin)
+        .arg("--autostart=false")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running rex")?;
+    let out = wait_output(child, timeout)?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.stdout)
+}
+
+fn rex(args: &[&str]) -> Result<()> {
+    let bin = binary().context("rex not found")?;
+    run(bin, args, Duration::from_secs(5)).map(|_| ())
+}
+
+/// Every terminal pane in every session on the local Rex server.
+pub fn terminals() -> Vec<Term> {
+    binary().map(terminals_with).unwrap_or_default()
+}
+
+/// List panes through `bin`, returning what was read once `BUDGET` runs out.
+fn terminals_with(bin: &Path) -> Vec<Term> {
+    let start = Instant::now();
+    let call = |args: &[&str]| -> Option<Vec<u8>> {
+        let left = BUDGET.checked_sub(start.elapsed())?;
+        run(bin, args, left).ok()
+    };
+    let mut terms = Vec::new();
+    let Some(sessions) = call(&["ls", "--json"]) else {
+        return terms;
+    };
+    for session in parse_sessions(&sessions) {
+        let Some(blocks) = call(&["block", "ls", "-s", &session, "--json"]) else {
+            continue;
+        };
+        for block in parse_blocks(&blocks) {
+            let pane = |method| call(&["block", "call", "-b", &block, method]);
+            let Some(title) = pane("title") else { continue };
+            let (title, owner) = parse_title(&title);
+            let cwd = pane("pwd").map(|b| parse_pwd(&b)).unwrap_or_default();
+            let status = pane("program_status").and_then(|b| parse_status(&b, owner.as_ref()));
+            terms.push(Term {
+                id: block.clone(),
+                title,
+                cwd,
+                app: App::Rex,
+                pid: owner.map(|o| o.pid),
+                session: Some(session.clone()),
+                status,
+            });
+        }
+    }
+    terms
+}
+
+/// Bring Rex forward showing the pane.
+pub fn focus(session: &str, block: &str) -> Result<()> {
+    const SCRIPT: &str = r#"
+on run argv
+  tell application "Rex" to show (item 1 of argv)
+end run"#;
+    osascript(SCRIPT, &[session])?;
+    rex(&["focus", "-s", session, block])
+}
+
+/// Close a pane and end the program in it.
+pub fn close(session: &str, block: &str) -> Result<()> {
+    rex(&["block", "close", "-s", session, block])
+}
+
+/// Open a tab in agora's own Rex session running `argv` in `cwd`.
+pub fn new_tab(cwd: &str, argv: &[String]) -> Result<()> {
+    let mut args = vec!["run", "-c", cwd, "--"];
+    args.extend(argv.iter().map(String::as_str));
+    rex(&args)
+}
 
 /// The process that set a pane's title. Pids are reused, so compare the
 /// name too.
@@ -111,7 +240,8 @@ fn parse_status(bytes: &[u8], title_owner: Option<&Owner>) -> Option<Glyph> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::term::Glyph;
+    use crate::term::{App, Glyph};
+    use std::path::PathBuf;
 
     #[test]
     fn listings() {
@@ -171,5 +301,57 @@ mod tests {
         assert_eq!(status(std::slice::from_ref(&stale), Some(&owner)), None);
         assert_eq!(status(&[stale], None), None);
         assert_eq!(status(&[], Some(&owner)), None);
+    }
+
+    fn fake_rex(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(name);
+        let log = dir.join(format!("{name}.log"));
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display());
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[test]
+    fn lists_panes_across_sessions_and_survives_a_dead_server() {
+        let dir = std::env::temp_dir().join(format!("agora-rex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = fake_rex(
+            &dir,
+            "rex",
+            r#"case "$*" in
+  *" ls --json") echo '{"sessions":[{"session_id":"s1"},{"session_id":"s2"}]}';;
+  *"block ls -s s1 --json") echo '{"blocks":[{"block_id":"a","creator_name":"com.superlogical.terminal"}]}';;
+  *"block ls -s s2 --json") echo '{"blocks":[{"block_id":"b","creator_name":"com.superlogical.terminal"}]}';;
+  *"-b a title") echo '{"title":"Alpha"}';;
+  *"-b b title") echo '{"title":"Beta","owner":{"pid":7,"name":"claude"}}';;
+  *"-b b pwd") echo '{"pwd":"/w/b"}';;
+  *"-b b program_status") echo '{"records":[{"state":"blocked","updated_at":"t","owner":{"pid":7,"name":"claude"}}]}';;
+  *) echo '{}';;
+esac"#,
+        );
+        let terms = terminals_with(&bin);
+        assert_eq!(terms.len(), 2);
+        assert_eq!(
+            (terms[0].id.as_str(), terms[0].session.as_deref()),
+            ("a", Some("s1"))
+        );
+        assert_eq!(terms[0].title, "Alpha");
+        assert_eq!(terms[0].status, None);
+        assert_eq!(terms[1].pid, Some(7));
+        assert_eq!(terms[1].cwd, "/w/b");
+        assert_eq!(terms[1].status, Some(Glyph::Bell));
+        assert!(terms.iter().all(|t| t.app == App::Rex));
+        let log = std::fs::read_to_string(dir.join("rex.log")).unwrap();
+        assert!(
+            log.lines().all(|l| l.starts_with("--autostart=false ")),
+            "{log}"
+        );
+
+        let dead = fake_rex(&dir, "dead", "echo 'no server' >&2; exit 1");
+        assert!(terminals_with(&dead).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
