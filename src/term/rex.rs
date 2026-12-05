@@ -117,15 +117,51 @@ fn terminals_with(bin: &Path) -> Vec<Term> {
     terms
 }
 
-/// Bring Rex forward showing the pane. AppleScript session ids are prefixed
-/// with the host's.
+/// Bring Rex forward showing the pane's tab. Only the app can switch its
+/// tab, and only one step at a time: `rex focus` leaves the app where it is.
 pub fn focus(session: &str, block: &str) -> Result<()> {
+    // AppleScript session ids are prefixed with the host's.
     const SCRIPT: &str = r#"
 on run argv
-  tell application "Rex" to show (first session whose id ends with ("/" & item 1 of argv))
+  tell application "Rex"
+    show (first session whose id ends with ("/" & item 1 of argv))
+    repeat (item 3 of argv as integer) times
+      perform (item 2 of argv)
+    end repeat
+  end tell
 end run"#;
-    osascript(SCRIPT, &[session])?;
-    rex(&["focus", "-s", session, block])
+    let bin = binary().context("rex not found")?;
+    let tabs = run(
+        bin,
+        &["window", "ls", "-s", session, "--json"],
+        Duration::from_secs(5),
+    )?;
+    let steps = tab_steps(&tabs, block).context("pane not found")?;
+    let action = if steps < 0 {
+        "client.tab.previous"
+    } else {
+        "client.tab.next"
+    };
+    osascript(
+        SCRIPT,
+        &[session, action, &steps.unsigned_abs().to_string()],
+    )
+    .map(|_| ())
+}
+
+/// `rex window ls --json`: how many tabs from the active one to the
+/// pane's, negative to the left.
+fn tab_steps(bytes: &[u8], block: &str) -> Option<i64> {
+    let v = json(bytes);
+    let windows = v["windows"].as_array()?;
+    let at = |pred: &dyn Fn(&Value) -> bool| windows.iter().position(pred);
+    let active = at(&|w| w["window_id"] == v["active_window_id"])?;
+    let target = at(&|w| {
+        let layers = w["layers"].as_array().into_iter().flatten();
+        let mut blocks = layers.flat_map(|l| l["blocks"].as_array().into_iter().flatten());
+        blocks.any(|b| b["block_id"] == block)
+    })?;
+    Some(target as i64 - active as i64)
 }
 
 /// Close a pane and end the program in it.
@@ -267,6 +303,19 @@ mod tests {
         assert_eq!(parse_blocks(b), ["block:1"]);
         assert!(parse_sessions(b"not json").is_empty());
         assert!(parse_blocks(b"{}").is_empty());
+    }
+
+    #[test]
+    fn steps_to_a_panes_tab() {
+        let w = br#"{"active_window_id":"window:b","windows":[
+          {"window_id":"window:a","layers":[{"blocks":[{"block_id":"block:1"},{"block_id":"block:2"}]}]},
+          {"window_id":"window:b","layers":[{"blocks":[{"block_id":"block:3"}]}]},
+          {"window_id":"window:c","layers":[{"blocks":[{"block_id":"block:4"}]}]}]}"#;
+        assert_eq!(tab_steps(w, "block:2"), Some(-1));
+        assert_eq!(tab_steps(w, "block:3"), Some(0));
+        assert_eq!(tab_steps(w, "block:4"), Some(1));
+        assert_eq!(tab_steps(w, "block:9"), None);
+        assert_eq!(tab_steps(b"{}", "block:1"), None);
     }
 
     #[test]
