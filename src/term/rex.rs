@@ -131,9 +131,13 @@ pub fn close(session: &str, block: &str) -> Result<()> {
 /// Open a tab in the session holding `pane`, running `argv` in `cwd`. A
 /// pane id also names its session.
 pub fn new_tab(pane: &str, cwd: &str, argv: &[String]) -> Result<()> {
-    let mut args = vec!["run", "-s", pane, "-c", cwd, "--"];
+    let bin = binary().context("rex not found")?;
+    let mut args = vec!["run", "--json", "-s", pane, "-c", cwd, "--"];
     args.extend(argv.iter().map(String::as_str));
-    rex(&args)
+    let out = run(bin, &args, Duration::from_secs(5))?;
+    // `run` focuses the new pane but leaves the current tab showing.
+    let window = parse_window(&out).context("rex run gave no tab")?;
+    rex(&["window", "focus", "-s", pane, &window])
 }
 
 /// The process that set a pane's title. Pids are reused, so compare the
@@ -170,6 +174,11 @@ fn parse_blocks(bytes: &[u8]) -> Vec<String> {
         .flatten()
         .filter(|b| b["creator_name"] == "com.superlogical.terminal");
     strings(items, "block_id")
+}
+
+/// `rex run --json`: the new tab's window id.
+fn parse_window(bytes: &[u8]) -> Option<String> {
+    json(bytes)["window_id"].as_str().map(String::from)
 }
 
 fn owner(v: &Value) -> Option<Owner> {
@@ -257,6 +266,9 @@ mod tests {
         assert_eq!(parse_blocks(b), ["block:1"]);
         assert!(parse_sessions(b"not json").is_empty());
         assert!(parse_blocks(b"{}").is_empty());
+        let r = br#"{"window_id":"window:9","block_ids":["block:3"],"revision":54}"#;
+        assert_eq!(parse_window(r).as_deref(), Some("window:9"));
+        assert_eq!(parse_window(b"{}"), None);
     }
 
     #[test]
