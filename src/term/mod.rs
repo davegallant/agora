@@ -4,7 +4,7 @@ pub mod ghostty;
 pub mod rex;
 
 use anyhow::{bail, Context, Result};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -42,16 +42,36 @@ pub fn wait_output(
     mut child: std::process::Child,
     timeout: Duration,
 ) -> Result<std::process::Output> {
+    // Read while it runs: a full pipe would stall it until the timeout.
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     let start = Instant::now();
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if start.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
             bail!("gave up after {}s", timeout.as_secs());
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(child.wait_with_output()?)
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
 }
 
 pub fn osascript(script: &str, args: &[&str]) -> Result<String> {
@@ -204,6 +224,18 @@ mod tests {
             .unwrap();
         let out = wait_output(child, Duration::from_secs(5)).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+        // More than a pipe holds, as `rex block inspect` prints.
+        let child = Command::new("sh")
+            .args([
+                "-c",
+                "head -c 200000 /dev/zero; head -c 100000 /dev/zero >&2",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = wait_output(child, Duration::from_secs(5)).unwrap();
+        assert_eq!((out.stdout.len(), out.stderr.len()), (200000, 100000));
     }
 
     #[test]
