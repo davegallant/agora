@@ -1342,11 +1342,12 @@ impl App {
             Some(id) => vec!["claude".into(), "attach".into(), id],
             None => s.resume_argv(),
         };
-        let opened = if let Some(pane) = rex::own_pane() {
-            rex::new_tab(&pane, &s.cwd, &argv)
+        let cmd: Vec<String> = argv.iter().map(|a| term::shell_quote(a)).collect();
+        let cmd = cmd.join(" ");
+        let opened = if let Some(session) = rex::own_session() {
+            rex::new_tab(&session, &s.cwd, &cmd)
         } else if ghostty::available() {
-            let cmd: Vec<String> = argv.iter().map(|a| term::shell_quote(a)).collect();
-            ghostty::new_tab(&s.cwd, &cmd.join(" "))
+            ghostty::new_tab(&s.cwd, &cmd)
         } else {
             self.status = Some("new tabs need Ghostty or Rex on macOS".into());
             return;

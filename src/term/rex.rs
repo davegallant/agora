@@ -37,18 +37,22 @@ fn find() -> Option<PathBuf> {
     })
 }
 
-/// The live Rex pane agora runs in, if any.
-pub fn own_pane() -> Option<String> {
+/// The session of the live Rex pane agora runs in, if any.
+pub fn own_session() -> Option<String> {
     let block = std::env::var("REX_BLOCK").ok()?;
-    live_pane(binary()?, block)
+    live_session(binary()?, &block)
 }
 
 /// `REX_BLOCK` outlives its pane, e.g. in a tmux server started in Rex, so
 /// ask Rex whether the pane still exists.
-fn live_pane(bin: &Path, block: String) -> Option<String> {
-    let args = ["block", "inspect", &block, "--json"];
-    run(bin, &args, Duration::from_secs(2)).ok()?;
-    Some(block)
+fn live_session(bin: &Path, block: &str) -> Option<String> {
+    let out = run(
+        bin,
+        &["block", "inspect", block, "--json"],
+        Duration::from_secs(2),
+    )
+    .ok()?;
+    json(&out)["session_id"].as_str().map(String::from)
 }
 
 /// Run `rex`, never letting it start a server.
@@ -113,11 +117,12 @@ fn terminals_with(bin: &Path) -> Vec<Term> {
     terms
 }
 
-/// Bring Rex forward showing the pane.
+/// Bring Rex forward showing the pane. AppleScript session ids are prefixed
+/// with the host's.
 pub fn focus(session: &str, block: &str) -> Result<()> {
     const SCRIPT: &str = r#"
 on run argv
-  tell application "Rex" to show (item 1 of argv)
+  tell application "Rex" to show (first session whose id ends with ("/" & item 1 of argv))
 end run"#;
     osascript(SCRIPT, &[session])?;
     rex(&["focus", "-s", session, block])
@@ -128,16 +133,17 @@ pub fn close(session: &str, block: &str) -> Result<()> {
     rex(&["block", "close", "-s", session, block])
 }
 
-/// Open a tab in the session holding `pane`, running `argv` in `cwd`. A
-/// pane id also names its session.
-pub fn new_tab(pane: &str, cwd: &str, argv: &[String]) -> Result<()> {
-    let bin = binary().context("rex not found")?;
-    let mut args = vec!["run", "--json", "-s", pane, "-c", cwd, "--"];
-    args.extend(argv.iter().map(String::as_str));
-    let out = run(bin, &args, Duration::from_secs(5))?;
-    // `run` focuses the new pane but leaves the current tab showing.
-    let window = parse_window(&out).context("rex run gave no tab")?;
-    rex(&["window", "focus", "-s", pane, &window])
+/// Open a tab in `session` running the shell command `cmd` in `cwd`, and
+/// show it. The app does it, since `rex run` leaves the tab unseen.
+pub fn new_tab(session: &str, cwd: &str, cmd: &str) -> Result<()> {
+    const SCRIPT: &str = r#"
+on run argv
+  tell application "Rex"
+    set s to first session whose id ends with ("/" & item 2 of argv)
+    run command (item 1 of argv) in s at (item 3 of argv)
+  end tell
+end run"#;
+    osascript(SCRIPT, &[cmd, session, cwd]).map(|_| ())
 }
 
 /// The process that set a pane's title. Pids are reused, so compare the
@@ -174,11 +180,6 @@ fn parse_blocks(bytes: &[u8]) -> Vec<String> {
         .flatten()
         .filter(|b| b["creator_name"] == "com.superlogical.terminal");
     strings(items, "block_id")
-}
-
-/// `rex run --json`: the new tab's window id.
-fn parse_window(bytes: &[u8]) -> Option<String> {
-    json(bytes)["window_id"].as_str().map(String::from)
 }
 
 fn owner(v: &Value) -> Option<Owner> {
@@ -266,9 +267,6 @@ mod tests {
         assert_eq!(parse_blocks(b), ["block:1"]);
         assert!(parse_sessions(b"not json").is_empty());
         assert!(parse_blocks(b"{}").is_empty());
-        let r = br#"{"window_id":"window:9","block_ids":["block:3"],"revision":54}"#;
-        assert_eq!(parse_window(r).as_deref(), Some("window:9"));
-        assert_eq!(parse_window(b"{}"), None);
     }
 
     #[test]
@@ -371,7 +369,7 @@ esac"#,
     }
 
     #[test]
-    fn only_a_live_pane_counts_as_inside_rex() {
+    fn only_a_live_pane_puts_agora_in_rex() {
         let dir = std::env::temp_dir().join(format!("agora-rex-in-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -379,16 +377,18 @@ esac"#,
             &dir,
             "rex",
             r#"case "$*" in
-  *"block inspect block:live --json") echo '{}';;
+  *"block inspect block:live --json") echo '{"session_id":"session:s"}';;
+  *"block inspect block:odd --json") echo '{}';;
   *) echo 'no such block' >&2; exit 3;;
 esac"#,
         );
         assert_eq!(
-            live_pane(&bin, "block:live".into()).as_deref(),
-            Some("block:live")
+            live_session(&bin, "block:live").as_deref(),
+            Some("session:s")
         );
+        assert_eq!(live_session(&bin, "block:odd"), None);
         // Leaked into another terminal, e.g. by a tmux server started in Rex.
-        assert_eq!(live_pane(&bin, "block:gone".into()), None);
+        assert_eq!(live_session(&bin, "block:gone"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
