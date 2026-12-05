@@ -46,7 +46,7 @@ pub fn own_pane() -> Option<String> {
 /// `REX_BLOCK` outlives its pane, e.g. in a tmux server started in Rex, so
 /// ask Rex whether the pane still exists.
 fn live_pane(bin: &Path, block: String) -> Option<String> {
-    let args = ["block", "inspect", "-b", &block, "--json"];
+    let args = ["block", "inspect", &block, "--json"];
     run(bin, &args, Duration::from_secs(2)).ok()?;
     Some(block)
 }
@@ -367,8 +367,8 @@ esac"#,
             &dir,
             "rex",
             r#"case "$*" in
-  *"block inspect -b block:live --json") echo '{}';;
-  *) echo 'no such block' >&2; exit 2;;
+  *"block inspect block:live --json") echo '{}';;
+  *) echo 'no such block' >&2; exit 3;;
 esac"#,
         );
         assert_eq!(
